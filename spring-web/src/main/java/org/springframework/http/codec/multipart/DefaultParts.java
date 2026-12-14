@@ -16,16 +16,20 @@
 
 package org.springframework.http.codec.multipart;
 
+import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
+import reactor.core.scheduler.Scheduler;
 
 import org.springframework.core.io.buffer.DataBuffer;
 import org.springframework.core.io.buffer.DataBufferUtils;
 import org.springframework.core.io.buffer.DefaultDataBufferFactory;
 import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
+import org.springframework.lang.Nullable;
 import org.springframework.util.Assert;
 
 /**
@@ -68,6 +72,43 @@ abstract class DefaultParts {
 		else {
 			return new DefaultPart(headers, content);
 		}
+	}
+
+	/**
+	 * Create a new {@link Part} or {@link FilePart} whose content is stored in
+	 * the given file, which is removed by {@link #delete(Part)}.
+	 * @param headers the part headers
+	 * @param content the content of the part
+	 * @param file the file that stores the content
+	 * @param scheduler the scheduler used for deleting the file
+	 * @return {@link Part} or {@link FilePart}, depending on {@link HttpHeaders#getContentDisposition()}
+	 */
+	static Part part(HttpHeaders headers, Flux<DataBuffer> content, Path file, Scheduler scheduler) {
+		Assert.notNull(headers, "Headers must not be null");
+		Assert.notNull(content, "Content must not be null");
+		Assert.notNull(file, "File must not be null");
+		Assert.notNull(scheduler, "Scheduler must not be null");
+
+		String filename = headers.getContentDisposition().getFilename();
+		DefaultPart part = (filename != null ?
+				new DefaultFilePart(headers, content) : new DefaultPart(headers, content));
+		part.file = file;
+		part.scheduler = scheduler;
+		return part;
+	}
+
+	/**
+	 * Delete the file that stores the content of a part created by
+	 * {@link #part(HttpHeaders, Flux, Path, Scheduler)}. Other parts are left
+	 * untouched.
+	 * @param part the part to delete
+	 * @return a completion signal
+	 */
+	static Mono<Void> delete(Part part) {
+		if (part instanceof DefaultPart) {
+			return ((DefaultPart) part).delete();
+		}
+		return Mono.empty();
 	}
 
 
@@ -144,6 +185,12 @@ abstract class DefaultParts {
 
 		private final Flux<DataBuffer> content;
 
+		@Nullable
+		private Path file;
+
+		@Nullable
+		private Scheduler scheduler;
+
 		public DefaultPart(HttpHeaders headers, Flux<DataBuffer> content) {
 			super(headers);
 			this.content = content;
@@ -152,6 +199,23 @@ abstract class DefaultParts {
 		@Override
 		public Flux<DataBuffer> content() {
 			return this.content;
+		}
+
+		Mono<Void> delete() {
+			Path file = this.file;
+			Scheduler scheduler = this.scheduler;
+			if (file == null || scheduler == null) {
+				return Mono.empty();
+			}
+			return Mono.<Void>fromRunnable(() -> {
+						try {
+							Files.deleteIfExists(file);
+						}
+						catch (IOException ex) {
+							// ignore
+						}
+					})
+					.subscribeOn(scheduler);
 		}
 
 		@Override

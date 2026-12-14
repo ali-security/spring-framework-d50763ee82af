@@ -36,6 +36,7 @@ import org.springframework.http.codec.HttpMessageReader;
 import org.springframework.http.codec.LoggingCodecSupport;
 import org.springframework.lang.Nullable;
 import org.springframework.util.Assert;
+import org.springframework.util.ClassUtils;
 import org.springframework.util.LinkedMultiValueMap;
 import org.springframework.util.MultiValueMap;
 
@@ -58,6 +59,10 @@ public class MultipartHttpMessageReader extends LoggingCodecSupport
 
 	static final List<MediaType> MIME_TYPES = Collections.unmodifiableList(Arrays.asList(
 			MediaType.MULTIPART_FORM_DATA, MediaType.MULTIPART_MIXED, MediaType.MULTIPART_RELATED));
+
+	private static final boolean synchronossMultipartPresent = ClassUtils.isPresent(
+			"org.synchronoss.cloud.nio.multipart.NioMultipartParser",
+			MultipartHttpMessageReader.class.getClassLoader());
 
 
 	private final HttpMessageReader<Part> partReader;
@@ -106,6 +111,7 @@ public class MultipartHttpMessageReader extends LoggingCodecSupport
 	}
 
 
+	@SuppressWarnings("unchecked")
 	@Override
 	public Mono<MultiValueMap<String, Part>> readMono(ResolvableType elementType,
 			ReactiveHttpInputMessage inputMessage, Map<String, Object> hints) {
@@ -115,6 +121,9 @@ public class MultipartHttpMessageReader extends LoggingCodecSupport
 
 		return this.partReader.read(elementType, inputMessage, allHints)
 				.collectMultimap(Part::name)
+				.doOnDiscard(Map.class, map ->
+						((Map<String, Collection<Part>>) map).values()
+								.forEach(parts -> parts.forEach(MultipartHttpMessageReader::deletePart)))
 				.doOnNext(map ->
 					LogFormatUtils.traceDebug(logger, traceOn -> Hints.getLogPrefix(hints) + "Parsed " +
 							(isEnableLoggingRequestDetails() ?
@@ -122,6 +131,16 @@ public class MultipartHttpMessageReader extends LoggingCodecSupport
 									"parts " + map.keySet() + " (content masked)"))
 				)
 				.map(this::toMultiValueMap);
+	}
+
+	/**
+	 * Release the storage of the given part, including any temporary file.
+	 */
+	private static void deletePart(Part part) {
+		DefaultParts.delete(part).subscribe();
+		if (synchronossMultipartPresent) {
+			SynchronossPartHttpMessageReader.disposeStorage(part);
+		}
 	}
 
 	private LinkedMultiValueMap<String, Part> toMultiValueMap(Map<String, Collection<Part>> map) {

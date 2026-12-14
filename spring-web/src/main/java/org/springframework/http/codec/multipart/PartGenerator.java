@@ -668,7 +668,8 @@ final class PartGenerator extends BaseSubscriber<MultipartParser.Token> {
 		public void partComplete(boolean finalPart) {
 			MultipartUtils.closeChannel(this.channel);
 			Flux<DataBuffer> content = partContent();
-			emitPart(DefaultParts.part(this.headers, content));
+			emitPart(DefaultParts.part(this.headers, content, this.file,
+					PartGenerator.this.blockingOperationScheduler));
 			if (finalPart) {
 				emitComplete();
 			}
